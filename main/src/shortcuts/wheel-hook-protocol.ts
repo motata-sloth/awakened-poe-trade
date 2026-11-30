@@ -14,4 +14,5 @@ export const WheelHookFlag = {
 
 export type WheelHookMessage =
   { type: 'installed' } |
-  { type: 'error', message: string }
+  { type: 'error', message: string } |
+  { type: 'slow', message: string }

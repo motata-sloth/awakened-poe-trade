@@ -45,6 +45,8 @@ export class WheelClickHook {
     worker.on('message', (msg: WheelHookMessage) => {
       if (msg.type === 'installed') {
         this.logger.write('info [WheelClick] Mouse hook installed.')
+      } else if (msg.type === 'slow') {
+        this.logger.write(`warn [WheelClick] ${msg.message}`)
       } else {
         this.logger.write(`error [WheelClick] ${msg.message}`)
       }

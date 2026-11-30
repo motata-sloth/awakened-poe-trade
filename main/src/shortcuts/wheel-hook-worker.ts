@@ -21,7 +21,11 @@ const PM_REMOVE = 0x0001
 const INPUT_MOUSE = 0
 const MOUSEEVENTF_LEFTDOWN = 0x0002
 const MOUSEEVENTF_LEFTUP = 0x0004
+const MWMO_INPUTAVAILABLE = 0x0004
+const THREAD_PRIORITY_TIME_CRITICAL = 15
 const PUMP_TIMEOUT_MS = 100
+// report wheel -> click conversions slower than this to the log (Settings > Debug)
+const SLOW_EVENT_MS = 20
 
 const POINT = koffi.struct('POINT', {
   x: 'int32',
@@ -62,17 +66,25 @@ const kernel32 = koffi.load('kernel32.dll')
 const SetWindowsHookExW = user32.func('void * __stdcall SetWindowsHookExW(int idHook, LowLevelMouseProc *lpfn, void *hmod, uint32 dwThreadId)')
 const UnhookWindowsHookEx = user32.func('int __stdcall UnhookWindowsHookEx(void *hhk)')
 const CallNextHookEx = user32.func('intptr __stdcall CallNextHookEx(void *hhk, int nCode, uintptr wParam, void *lParam)')
-const MsgWaitForMultipleObjects = user32.func('uint32 __stdcall MsgWaitForMultipleObjects(uint32 nCount, void *pHandles, int fWaitAll, uint32 dwMilliseconds, uint32 dwWakeMask)')
+const MsgWaitForMultipleObjectsEx = user32.func('uint32 __stdcall MsgWaitForMultipleObjectsEx(uint32 nCount, void *pHandles, uint32 dwMilliseconds, uint32 dwWakeMask, uint32 dwFlags)')
 const PeekMessageW = user32.func('int __stdcall PeekMessageW(void *lpMsg, void *hWnd, uint32 wMsgFilterMin, uint32 wMsgFilterMax, uint32 wRemoveMsg)')
 const SendInput = user32.func('uint32 __stdcall SendInput(uint32 cInputs, INPUT *pInputs, int cbSize)')
 const GetModuleHandleW = kernel32.func('void * __stdcall GetModuleHandleW(void *lpModuleName)')
+const GetCurrentThread = kernel32.func('void * __stdcall GetCurrentThread()')
+const SetThreadPriority = kernel32.func('int __stdcall SetThreadPriority(void *hThread, int nPriority)')
+const GetTickCount = kernel32.func('uint32 __stdcall GetTickCount()')
 
 const INPUT_SIZE = koffi.sizeof(INPUT)
 const LEFT_DOWN = { type: INPUT_MOUSE, mi: { dx: 0, dy: 0, mouseData: 0, dwFlags: MOUSEEVENTF_LEFTDOWN, time: 0, dwExtraInfo: 0 } }
 const LEFT_UP = { type: INPUT_MOUSE, mi: { dx: 0, dy: 0, mouseData: 0, dwFlags: MOUSEEVENTF_LEFTUP, time: 0, dwExtraInfo: 0 } }
+// down + up in one SendInput call: a single trip through the input queue, never interleaved
+const LEFT_CLICK = [LEFT_DOWN, LEFT_UP]
 
 const { flags } = workerData as WheelHookWorkerData
 let pendingClicks = 0
+// for slow-event logging: when the oldest pending wheel event was generated / reached this hook
+let firstPendingEventTime = 0
+let firstPendingHookTime = 0
 
 function onMouseEvent (nCode: number, wParam: number | bigint, lParam: unknown): number | bigint {
   if (
@@ -80,9 +92,13 @@ function onMouseEvent (nCode: number, wParam: number | bigint, lParam: unknown):
     Number(wParam) === WM_MOUSEWHEEL &&
     Atomics.load(flags, WheelHookFlag.GameActive) === 1
   ) {
-    const info = koffi.decode(lParam, MSLLHOOKSTRUCT) as { flags: number }
+    const info = koffi.decode(lParam, MSLLHOOKSTRUCT) as { flags: number, time: number }
     // leave wheel events injected by other software (macros, mouse drivers) alone
     if ((info.flags & LLMHF_INJECTED) === 0) {
+      if (pendingClicks === 0) {
+        firstPendingEventTime = info.time
+        firstPendingHookTime = GetTickCount()
+      }
       pendingClicks += 1
       return 1 // swallow: neither the game nor later hooks see this scroll
     }
@@ -91,14 +107,26 @@ function onMouseEvent (nCode: number, wParam: number | bigint, lParam: unknown):
 }
 
 function sendPendingClicks () {
+  if (pendingClicks === 0) return
+  const count = pendingClicks
   while (pendingClicks > 0) {
     pendingClicks -= 1
-    SendInput(1, LEFT_DOWN, INPUT_SIZE)
-    SendInput(1, LEFT_UP, INPUT_SIZE)
+    SendInput(LEFT_CLICK.length, LEFT_CLICK, INPUT_SIZE)
+  }
+  // GetTickCount has ~16ms resolution, good enough to spot real stalls
+  const now = GetTickCount()
+  const total = (now - firstPendingEventTime) >>> 0
+  if (total >= SLOW_EVENT_MS) {
+    const toHook = (firstPendingHookTime - firstPendingEventTime) >>> 0
+    post({ type: 'slow', message: `wheel -> click took ${total}ms (${toHook}ms until the hook ran, ${count} click(s))` })
   }
 }
 
 function run () {
+  // Every mouse event in the system waits for this thread to run the hook callback.
+  // At normal priority it competes with the game for CPU, which shows up as input lag.
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)
+
   const callback = koffi.register(onMouseEvent, koffi.pointer(LowLevelMouseProc))
   const hook = SetWindowsHookExW(WH_MOUSE_LL, callback, GetModuleHandleW(null), 0)
   if (!hook) {
@@ -113,7 +141,8 @@ function run () {
   const msg = Buffer.alloc(64) // >= sizeof(MSG) on x64 (48)
   try {
     while (Atomics.load(flags, WheelHookFlag.Stop) === 0) {
-      MsgWaitForMultipleObjects(0, null, 0, PUMP_TIMEOUT_MS, QS_ALLINPUT)
+      // MWMO_INPUTAVAILABLE: also return for messages that arrived before this call
+      MsgWaitForMultipleObjectsEx(0, null, PUMP_TIMEOUT_MS, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
       while (PeekMessageW(msg, null, 0, 0, PM_REMOVE)) {
         // this thread owns no windows, so there is nothing to dispatch
       }

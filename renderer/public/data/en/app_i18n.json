@@ -324,6 +324,11 @@
     "getting_price_from": "from poe.ninja \u2026",
     "you_have": "You have",
     "stack": "Stack",
+    "essence_swap": "Harvest swap EV",
+    "essence_swap_better": "{0}% better",
+    "essence_swap_hint": "Average of {0} essences it can swap into (assumed equally likely), minus {1}× {2}",
+    "essence_reroll": "Reroll",
+    "essence_keep": "Keep",
     "legacy_bulk_xchg_msg": "This item is available on the Currency Exchange Market",
     "market_ratio": "Market Ratio"
   },

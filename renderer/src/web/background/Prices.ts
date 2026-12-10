@@ -112,6 +112,24 @@ export const usePoeninja = createGlobalState(() => {
     return null
   }
 
+  // All entries in a namespace whose name starts with `prefix` (variants included).
+  function findPricesByNamePrefix (ns: string, prefix: string): NinjaDenseInfo[] {
+    // '{"name":"<prefix>' (drop the closing quote and brace)
+    const searchString = JSON.stringify({ name: prefix }).slice(0, -2)
+    const found: NinjaDenseInfo[] = []
+    for (const { ns: entryNs, lines } of PRICES_DB) {
+      if (entryNs !== ns) continue
+
+      let startPos = lines.indexOf(searchString)
+      while (startPos !== -1) {
+        const endPos = lines.indexOf('}', startPos)
+        found.push(JSON.parse(lines.slice(startPos, endPos + 1)))
+        startPos = lines.indexOf(searchString, endPos)
+      }
+    }
+    return found
+  }
+
   function autoCurrency (value: number | [number, number]): CurrencyValue {
     if (Array.isArray(value)) {
       if (value[1] > (xchgRate.value || 9999)) {
@@ -146,6 +164,7 @@ export const usePoeninja = createGlobalState(() => {
   return {
     xchgRate: readonly(xchgRate),
     findPriceByQuery,
+    findPricesByNamePrefix,
     autoCurrency,
     queuePricesFetch,
     initialLoading: () => isLoading.value && !PRICES_DB.length
